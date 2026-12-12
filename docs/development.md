@@ -29,7 +29,7 @@ cp .env.example .env   # для разработки: креды тестово�
 - `src/forum/` — работа с форумом:
   - `http.ts` — HTTP-клиент: куки, редиректы, повторы;
   - `health.ts` — circuit breaker;
-  - `player-session.ts` — вход и перелогин;
+  - `player-session.ts` — вход и перелогин; `session-store.ts` — сессия в файле между запусками;
   - `reader.ts` — чтение и пагинация тем;
   - `parsers/` — HTML → данные.
 - `src/mcp/` — MCP: сборка сервера и инструменты.

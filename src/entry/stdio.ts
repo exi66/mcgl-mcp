@@ -5,11 +5,12 @@
  * сам прописывает в конфиге клиента. Без них доступны только публичные инструменты.
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { loadForumEnv, loadPlayerCredentials } from "../env.js";
+import { loadForumEnv, loadPlayerCredentials, loadSessionFile } from "../env.js";
 import { ForumHttp } from "../forum/http.js";
 import { PlayerSession } from "../forum/player-session.js";
 import { ForumReader } from "../forum/reader.js";
 import { RateLimiter } from "../forum/rate-limiter.js";
+import { FileSessionStore, defaultSessionPath } from "../forum/session-store.js";
 import { createLogger } from "../logger.js";
 import { createMcpServer } from "../mcp/server.js";
 
@@ -26,16 +27,14 @@ async function main(): Promise<void> {
     return;
   }
 
-  const session = new PlayerSession(http, credentials);
+  const owner = { baseUrl: forumEnv.baseUrl, login: credentials.login };
+  const sessionFile = loadSessionFile();
+  const store =
+    sessionFile === "off" ? undefined : new FileSessionStore(sessionFile ?? defaultSessionPath(owner), owner);
+  // Вход — при первом обращении к форуму, а не при старте: клиенты запускают сервер часто.
+  const session = new PlayerSession(http, credentials, store);
   await createMcpServer({ reader: new ForumReader(http, session), session }).connect(new StdioServerTransport());
   logger.info(`Started with player tools for login "${credentials.login}"`);
-
-  // Логинимся сразу, чтобы неверный пароль был виден в логах клиента при старте,
-  // а не при первом вызове инструмента. Процесс не падает: ошибку получит и инструмент.
-  session.whoami().then(
-    (username) => logger.info(`Authorized as ${username}`),
-    (error: unknown) => logger.error(`Authorization failed: ${error instanceof Error ? error.message : String(error)}`),
-  );
 }
 
 main().catch((error) => {

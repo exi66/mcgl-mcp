@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { LoginFailedError } from "../../src/forum/errors.js";
 import { load } from "../../src/forum/parsers/common.js";
 import { PlayerSession, assertAccountUsable } from "../../src/forum/player-session.js";
+import type { StoredSession } from "../../src/forum/session-store.js";
 import { startFakeForum } from "../helpers/fake-forum.js";
 import { fixture } from "../helpers/fixtures.js";
 import { startLoginForum } from "../helpers/login-forum.js";
@@ -50,6 +51,50 @@ describe("PlayerSession", () => {
     // У форума лимит попыток входа: повторно не пробуем.
     await expect(session.whoami()).rejects.toBeInstanceOf(LoginFailedError);
     expect(forum.loginAttempts()).toBe(1);
+  });
+});
+
+describe("saved session", () => {
+  const credentials = { login: "Capri", password: "secret" };
+  const memoryStore = () => {
+    let saved: StoredSession | undefined;
+    return {
+      load: () => saved,
+      save: (session: StoredSession) => void (saved = session),
+    };
+  };
+
+  test("the next process reuses PHPSESSID without logging in", async () => {
+    const forum = await startLoginForum();
+    const store = memoryStore();
+    await new PlayerSession(forum.http(), credentials, store).whoami();
+
+    const next = new PlayerSession(forum.http(), credentials, store);
+    expect(await next.whoami()).toBe("Capri");
+    expect(forum.loginAttempts()).toBe(1);
+  });
+
+  test("a rejected saved session: log in again and save the new one", async () => {
+    const forum = await startLoginForum();
+    const store = memoryStore();
+    await new PlayerSession(forum.http(), credentials, store).whoami();
+    forum.kill();
+
+    expect(await new PlayerSession(forum.http(), credentials, store).whoami()).toBe("Capri");
+    expect(forum.loginAttempts()).toBe(2);
+    expect(store.load()?.sessionId).toBe("s2");
+  });
+
+  test("a session renewed by another process is picked up instead of logging in", async () => {
+    const forum = await startLoginForum();
+    const store = memoryStore();
+    const first = new PlayerSession(forum.http(), credentials, store);
+    await first.whoami();
+    forum.kill();
+    await new PlayerSession(forum.http(), credentials, store).whoami();
+
+    expect(await first.whoami()).toBe("Capri");
+    expect(forum.loginAttempts()).toBe(2);
   });
 });
 

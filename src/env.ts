@@ -49,6 +49,14 @@ export function loadPlayerCredentials(): { login: string; password: string } | u
   return { login, password };
 }
 
+/**
+ * Где хранить сессию игрока между запусками: FORUM_SESSION_FILE — свой путь,
+ * "off" — не хранить. undefined — путь по умолчанию.
+ */
+export function loadSessionFile(): string | undefined {
+  return optional("FORUM_SESSION_FILE");
+}
+
 export function loadHttpEnv() {
   const allowedHosts = optional("ALLOWED_HOSTS")
     ?.split(",")

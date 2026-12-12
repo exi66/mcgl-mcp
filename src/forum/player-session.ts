@@ -3,9 +3,12 @@ import { ForumError, LoginFailedError, SessionExpiredError } from "./errors.js";
 import type { ForumHttp, ForumPage } from "./http.js";
 import { alertText, currentUser, isGuestPage, load } from "./parsers/common.js";
 import { parseLoginForm } from "./parsers/player.js";
+import type { SessionStore } from "./session-store.js";
 import { site } from "./site.js";
 
 const logger = createLogger("player-session");
+
+const SESSION_COOKIE = "PHPSESSID";
 
 export interface PlayerCredentials {
   login: string;
@@ -15,9 +18,11 @@ export interface PlayerCredentials {
 /**
  * Залогиненная сессия одного игрока поверх своего ForumHttp (своих кук).
  *
- * - Логин ленивый: при первом вызове withAuth.
- * - Если операция бросила SessionExpiredError (PHPSESSID протух), сессия
- *   перелогинивается и повторяет операцию один раз.
+ * - Логин ленивый: при первом вызове withAuth, и только если в store нет
+ *   сохранённого PHPSESSID.
+ * - Если операция бросила SessionExpiredError (PHPSESSID протух), берётся
+ *   более свежая сессия из store (её мог обновить другой процесс), а если
+ *   такой нет — сессия перелогинивается; после этого операция повторяется.
  * - Параллельные вызовы ждут один и тот же логин.
  * - После неудачного логина новые попытки не делаются: у форума лимит
  *   попыток входа («Попыток входа осталось: N»), и долбить его неверным
@@ -32,23 +37,53 @@ export class PlayerSession {
     return this.username;
   }
   private loginFailure?: LoginFailedError;
+  /** PHPSESSID, взятый из store или записанный туда последним. */
+  private storedId?: string;
+  /** Растёт при каждой смене сессии: параллельный вызов мог уже обновить её. */
+  private generation = 0;
 
   constructor(
     readonly http: ForumHttp,
     private readonly credentials: PlayerCredentials,
+    private readonly store?: SessionStore,
   ) {}
 
   async withAuth<T>(operation: () => Promise<T>): Promise<T> {
-    if (!this.username) await this.login();
+    if (!this.username && !this.restore()) await this.login();
+    const generation = this.generation;
     try {
       return await operation();
     } catch (error) {
       if (!(error instanceof SessionExpiredError)) throw error;
-      logger.info("Session expired, logging in again");
-      this.username = undefined;
-      await this.login();
-      return operation();
     }
+
+    // Сначала — уже обновлённая кем-то сессия, чтобы не входить лишний раз.
+    if ((this.username && generation !== this.generation) || this.restore()) {
+      try {
+        return await operation();
+      } catch (error) {
+        if (!(error instanceof SessionExpiredError)) throw error;
+      }
+    }
+
+    logger.info("Session expired, logging in again");
+    this.username = undefined;
+    await this.login();
+    return operation();
+  }
+
+  /** Подставляет сохранённую сессию, если она отличается от уже опробованной. */
+  private restore(): boolean {
+    // Пока идёт вход, куки трогать нельзя.
+    if (this.loginInFlight) return false;
+    const stored = this.store?.load();
+    if (!stored || stored.sessionId === this.storedId) return false;
+    this.http.jar.clear();
+    this.http.jar.set(SESSION_COOKIE, stored.sessionId);
+    this.storedId = stored.sessionId;
+    this.username = stored.nick;
+    this.generation++;
+    return true;
   }
 
   /** GET страницы от имени игрока; если форум считает нас гостем, бросает SessionExpiredError. */
@@ -105,6 +140,12 @@ export class PlayerSession {
       throw new LoginFailedError((error as Error).message);
     }
     this.username = username;
+    this.generation++;
+    const sessionId = this.http.jar.get(SESSION_COOKIE);
+    if (sessionId) {
+      this.storedId = sessionId;
+      this.store?.save({ nick: username, sessionId });
+    }
     logger.info(`Logged in as ${username}`);
     return username;
   }
